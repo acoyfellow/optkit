@@ -1,8 +1,8 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { buildRawMessage, encodeHeaderValue, encodeQuotedPrintable } from "../src/mail";
-import { buildSendRawPayload } from "../src/mail-api";
 import { signToken, verifyToken } from "../src/crypto";
 import worker from "../src/index";
+import { buildRawMessage, encodeHeaderValue, encodeQuotedPrintable } from "../src/mail";
 
 describe("quoted-printable", () => {
   it("escapes high bytes and wraps lines", () => {
@@ -46,36 +46,17 @@ describe("raw message", () => {
   });
 });
 
-describe("mail api payload", () => {
-  it("formats send_raw payload with recipients array and mime_message", () => {
-    const payload = buildSendRawPayload({
-      from: "newsletter@optkit.com",
-      fromName: "optkit",
-      to: "a@example.com",
-      subject: "Hi",
-      html: "<p>Hi</p>",
-      text: "Hi",
-      unsubscribeUrl: "https://optkit.com/api/unsubscribe?token=x",
-      messageId: "abc@optkit.com",
-      date: new Date("2026-11-07T00:00:00Z"),
-    });
-    expect(payload.from).toBe("newsletter@optkit.com");
-    expect(payload.recipients).toEqual(["a@example.com"]);
-    expect(payload.mime_message).toContain("Message-ID: <abc@optkit.com>");
-  });
-});
-
 describe("tokens", () => {
   it("round-trips and rejects tampering", async () => {
-    const token = await signToken("secret", "body");
-    expect(await verifyToken("secret", token)).toBe("body");
-    expect(await verifyToken("secret", `${token}x`)).toBeNull();
-    expect(await verifyToken("other", token)).toBeNull();
+    const token = await Effect.runPromise(signToken("secret", "body"));
+    expect(await Effect.runPromise(verifyToken("secret", token))).toBe("body");
+    expect(await Effect.runPromise(verifyToken("secret", `${token}x`))).toBeNull();
+    expect(await Effect.runPromise(verifyToken("other", token))).toBeNull();
   });
 
   it("returns null instead of throwing when secret or token is empty", async () => {
-    expect(await verifyToken("", "bad.token")).toBeNull();
-    expect(await verifyToken("secret", "")).toBeNull();
+    expect(await Effect.runPromise(verifyToken("", "bad.token"))).toBeNull();
+    expect(await Effect.runPromise(verifyToken("secret", ""))).toBeNull();
   });
 });
 

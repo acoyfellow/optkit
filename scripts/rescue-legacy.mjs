@@ -1,6 +1,8 @@
-import { writeFile } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-const LEGACY_BASE = process.env.LEGACY_WORKER_URL || "https://coey-subscribers-worker.coey.dev";
+const LEGACY_BASE = process.env.LEGACY_WORKER_URL || "https://coey-subscribers-worker.coy.workers.dev";
 const LEGACY_USER = process.env.LEGACY_USER || "admin";
 const LEGACY_PASSWORD = process.env.LEGACY_PASSWORD || "";
 const OPTKIT_BASE = process.env.OPTKIT_URL || "https://optkit.com";
@@ -14,7 +16,7 @@ if (!LEGACY_PASSWORD || !OWNER_PASSWORD) {
 }
 
 const auth = `Basic ${Buffer.from(`${LEGACY_USER}:${LEGACY_PASSWORD}`).toString("base64")}`;
-const dumpResponse = await fetch(`${LEGACY_BASE}/dump-legacy`, { headers: { authorization: auth } });
+const dumpResponse = await fetch(`${LEGACY_BASE}/subscribers`, { headers: { authorization: auth } });
 if (!dumpResponse.ok) {
   console.error(`dump failed: ${dumpResponse.status}`);
   process.exit(1);
@@ -33,11 +35,11 @@ const collect = (value) => {
 };
 collect(raw);
 
-const dumpPath = process.env.LEGACY_DUMP_PATH || "receipts/legacy-dump.json";
-await writeFile(dumpPath, JSON.stringify(raw), "utf8");
+const dumpPath = process.env.LEGACY_DUMP_PATH || join(homedir(), ".config", "optkit", "legacy-dump.json");
+await writeFile(dumpPath, JSON.stringify(raw, null, 2), { mode: 0o600 });
+await chmod(dumpPath, 0o600);
 console.log(`dumped ${addresses.size} unique addresses to ${dumpPath}`);
 
-let cookie = "";
 const login = await fetch(`${OPTKIT_BASE}/dashboard/login`, {
   method: "POST",
   headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -49,7 +51,7 @@ if (!setCookie) {
   console.error("optkit login failed");
   process.exit(1);
 }
-cookie = setCookie.split(";")[0];
+const cookie = setCookie.split(";")[0];
 
 const importResponse = await fetch(`${OPTKIT_BASE}/api/import-legacy`, {
   method: "POST",

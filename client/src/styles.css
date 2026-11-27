@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #172019;
+  --color-paper: #ffffff;
+  --color-cream: #f1efe7;
+  --color-kicker: #ff5a36;
+  --color-panel: #f7f7f5;
+  --color-line: #eeeeee;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    @apply bg-paper text-ink font-sans antialiased;
+    margin: 0;
+  }
+}

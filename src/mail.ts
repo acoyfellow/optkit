@@ -1,15 +1,27 @@
 import { EmailMessage } from "cloudflare:email";
+import { Context, Effect, Layer } from "effect";
+import { MailError } from "./errors";
+import type { Env } from "./env";
 
 export type MailOptions = {
-  from: string;
-  fromName: string;
-  to: string;
-  subject: string;
-  html: string;
-  text: string;
-  unsubscribeUrl: string;
-  messageId: string;
-  date: Date;
+  readonly from: string;
+  readonly fromName: string;
+  readonly to: string;
+  readonly subject: string;
+  readonly html: string;
+  readonly text: string;
+  readonly unsubscribeUrl: string;
+  readonly messageId: string;
+  readonly date: Date;
+};
+
+export type SendTransactionalInput = {
+  readonly to: string;
+  readonly subject: string;
+  readonly html: string;
+  readonly text: string;
+  readonly unsubscribeUrl: string;
+  readonly messageId?: string;
 };
 
 export function encodeQuotedPrintable(input: string): string {
@@ -28,7 +40,9 @@ export function encodeQuotedPrintable(input: string): string {
       (byte >= 62 && byte <= 126) ||
       byte === 32 ||
       byte === 9;
-    const escaped = isSafe ? String.fromCharCode(byte) : `=${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    const escaped = isSafe
+      ? String.fromCharCode(byte)
+      : `=${byte.toString(16).toUpperCase().padStart(2, "0")}`;
     if (lineLength + escaped.length > 74) {
       output += "=\r\n";
       lineLength = 0;
@@ -78,17 +92,35 @@ export function buildRawMessage(options: MailOptions): string {
   ].join("\r\n");
 }
 
-export async function sendMail(binding: SendEmail | undefined, options: MailOptions, api?: { accountId: string; token: string }): Promise<void> {
-  if (binding) {
-    const raw = buildRawMessage(options);
-    const message = new EmailMessage(options.from, options.to, raw);
-    await binding.send(message);
-    return;
-  }
-  if (api?.accountId && api?.token) {
-    const { sendMailViaApi } = await import("./mail-api");
-    await sendMailViaApi(api, options);
-    return;
-  }
-  throw new Error("no email delivery configured");
+export interface MailerShape {
+  readonly send: (input: SendTransactionalInput) => Effect.Effect<void, MailError>;
 }
+
+export class Mailer extends Context.Service<Mailer, MailerShape>()("optkit/Mailer") {}
+
+export const MailerLive = (env: Pick<Env, "SEND_EMAIL" | "SENDER_EMAIL" | "FROM_NAME">) =>
+  Layer.succeed(Mailer, {
+    send: (input) => {
+      if (!env.SEND_EMAIL) {
+        return Effect.fail(new MailError({ message: "SEND_EMAIL binding is not configured" }));
+      }
+      const raw = buildRawMessage({
+        from: env.SENDER_EMAIL,
+        fromName: env.FROM_NAME,
+        to: input.to,
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+        unsubscribeUrl: input.unsubscribeUrl,
+        messageId: input.messageId ?? `${crypto.randomUUID()}@optkit.com`,
+        date: new Date(),
+      });
+      return Effect.tryPromise({
+        try: async () => {
+          const message = new EmailMessage(env.SENDER_EMAIL, input.to, raw);
+          await env.SEND_EMAIL.send(message);
+        },
+        catch: (cause) => new MailError({ message: `email send failed: ${String(cause)}`, cause }),
+      });
+    },
+  });

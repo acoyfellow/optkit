@@ -1,6 +1,6 @@
 {
   "name": "optkit",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -8,28 +8,34 @@
     "type": "git",
     "url": "git+https://github.com/acoyfellow/optkit.git"
   },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
-    "typecheck": "./typecheck.sh",
-    "build:client": "bunx vite build --config client/vite.config.ts",
-    "lint": "biome check .",
-    "test": "bunx vitest run",
+    "typecheck": "tsc -p . && tsc -p tsconfig.client.json",
+    "lint": "oxlint",
+    "build:client": "vite build --config client/vite.config.ts",
+    "test": "vitest run",
+    "deploy": "npm run build:client && alchemy deploy",
+    "plan": "npm run build:client && alchemy plan",
     "test:prod": "node scripts/test-prod.mjs"
   },
   "dependencies": {
-    "effect": "4.1.2",
-    "hono": "4.9.7"
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@87a704b",
+    "effect": "4.1.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.4",
-    "@cloudflare/workers-types": "5.20261102.1",
-    "@foldkit/vite-plugin": "0.29.0",
-    "alchemy": "0.87.0",
-    "esbuild": "0.28.2",
-    "foldkit": "0.170.0",
-    "happy-dom": "21.0.4",
-    "typescript": "5.9.3",
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "@cloudflare/workers-types": "5.20261127.1",
+    "@effect/platform-node": "4.1.7",
+    "@tailwindcss/vite": "4.3.3",
+    "@types/node": "^22.0.0",
+    "alchemy": "2.0.0-beta.87",
+    "happy-dom": "^20.14.6",
+    "oxlint": "^1.78.0",
+    "tailwindcss": "4.3.3",
+    "typescript": "7.0.2",
     "vite": "8.3.5",
-    "vitest": "5.0.5",
-    "wrangler": "4.156.1"
+    "vitest": "5.1.2"
   }
 }

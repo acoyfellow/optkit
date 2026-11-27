@@ -1,16 +1,12 @@
-import { resolve } from "node:path";
-import { foldkit } from "@foldkit/vite-plugin";
+import { fileURLToPath } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
-const root = resolve(process.cwd(), "client");
-
 export default defineConfig({
-  root,
-  plugins: [foldkit()],
+  root: fileURLToPath(new URL(".", import.meta.url)),
+  plugins: [tailwindcss()],
   build: {
-    outDir: resolve(process.cwd(), "public/app"),
+    outDir: "../public",
     emptyOutDir: true,
-    manifest: true,
-    rollupOptions: { input: resolve(root, "src/entry.ts") },
   },
 });

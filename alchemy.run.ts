@@ -1,89 +1,79 @@
-import alchemy from "alchemy";
-import { D1Database, Queue, Worker } from "alchemy/cloudflare";
-import { FileSystemStateStore } from "alchemy/state";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Alchemy from "alchemy";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 
-function requireEnv(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value) {
-    throw new Error(`Missing required environment variable: ${name}`);
-  }
-  return value;
-}
+const COMPATIBILITY_DATE = "2026-10-01";
 
-const projectName = "optkit";
+export default Alchemy.Stack(
+  "optkit",
+  { providers: Cloudflare.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const ownerPasswordHash = yield* Config.Redacted("OWNER_PASSWORD_HASH");
+    const sessionSecret = yield* Config.Redacted("SESSION_SECRET");
+    const signingSecret = yield* Config.Redacted("SIGNING_SECRET");
+    const senderEmail = yield* Config.String("SENDER_EMAIL").pipe(
+      Config.withDefault("newsletter@optkit.com"),
+    );
 
-const project = await alchemy(projectName, {
-  password: requireEnv("ALCHEMY_PASSWORD"),
-  stateStore: (scope) =>
-    scope.local ? new FileSystemStateStore(scope) : new FileSystemStateStore(scope),
-});
+    const db = yield* Cloudflare.D1.Database("db", {
+      name: "optkit-database",
+      migrations: "migrations",
+    });
 
-const isProduction = !project.stage || project.stage === "production" || project.stage === "runner";
-const resourcePrefix = isProduction ? projectName : `${projectName}-${project.stage}`;
+    const campaignQueue = yield* Cloudflare.Queues.Queue("campaign-queue", {
+      name: "optkit-campaign-queue",
+    });
 
-const DB = await D1Database(`${projectName}-db`, {
-  name: `${projectName}-database`,
-  migrationsDir: "migrations",
-  adopt: true,
-});
+    const campaignDlq = yield* Cloudflare.Queues.Queue("campaign-dlq", {
+      name: "optkit-campaign-dlq",
+    });
 
-const CAMPAIGN_QUEUE = await Queue(`${projectName}-campaign-queue`, {
-  name: `${projectName}-campaign-queue`,
-  adopt: true,
-});
+    const inboxQueue = yield* Cloudflare.Queues.Queue("inbox-queue", {
+      name: "optkit-inbox-queue",
+    });
 
-const CAMPAIGN_DLQ = await Queue(`${projectName}-campaign-dlq`, {
-  name: `${projectName}-campaign-dlq`,
-  adopt: true,
-});
+    const sendEmail = yield* Cloudflare.Email.SendEmail("SEND_EMAIL");
 
-const INBOX_QUEUE = await Queue(`${projectName}-inbox-queue`, {
-  name: `${projectName}-inbox-queue`,
-  adopt: true,
-});
+    const worker = yield* Cloudflare.Worker("optkit", {
+      name: "optkit-worker",
+      main: "./src/index.ts",
+      compatibility: { date: COMPATIBILITY_DATE },
+      observability: { enabled: true },
+      domain: "optkit.com",
+      assets: {
+        directory: "./public",
+        runWorkerFirst: true,
+        notFoundHandling: "single-page-application",
+      },
+      env: {
+        DB: db,
+        CAMPAIGN_QUEUE: campaignQueue,
+        CAMPAIGN_DLQ: campaignDlq,
+        INBOX_QUEUE: inboxQueue,
+        SEND_EMAIL: sendEmail,
+        SENDER_EMAIL: senderEmail,
+        FROM_NAME: "optkit",
+        OWNER_PASSWORD_HASH: ownerPasswordHash,
+        SESSION_SECRET: sessionSecret,
+        SIGNING_SECRET: signingSecret,
+      },
+    });
 
-const ownerPasswordHash = requireEnv("OWNER_PASSWORD_HASH");
-const sessionSecret = requireEnv("SESSION_SECRET");
-const signingSecret = requireEnv("SIGNING_SECRET");
+    yield* Cloudflare.Queues.Consumer("campaign-consumer", {
+      queueId: campaignQueue.queueId,
+      scriptName: worker.workerName,
+      deadLetterQueue: campaignDlq.queueName,
+      settings: {
+        batchSize: 10,
+        maxRetries: 3,
+      },
+    });
 
-export const OPTKIT = await Worker(`${resourcePrefix}-worker`, {
-  name: `${resourcePrefix}-worker`,
-  entrypoint: "./src/index.ts",
-  adopt: true,
-  url: true,
-  ...(isProduction
-    ? {
-        domains: ["optkit.com"],
-        eventSources: [
-          {
-            queue: CAMPAIGN_QUEUE,
-            settings: {
-              batchSize: 10,
-              maxRetries: 3,
-              deadLetterQueue: CAMPAIGN_DLQ,
-            },
-          },
-        ],
-      }
-    : {}),
-  bindings: {
-    DB,
-    CAMPAIGN_QUEUE,
-    CAMPAIGN_DLQ,
-    INBOX_QUEUE,
-    SENDER_EMAIL: process.env.SENDER_EMAIL || "newsletter@optkit.com",
-    FROM_NAME: "optkit",
-    OWNER_PASSWORD_HASH: alchemy.secret(ownerPasswordHash),
-    SESSION_SECRET: alchemy.secret(sessionSecret),
-    SIGNING_SECRET: alchemy.secret(signingSecret),
-    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_PERSONAL_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || "",
-    ...(process.env.EMAIL_API_TOKEN ? { EMAIL_API_TOKEN: alchemy.secret(process.env.EMAIL_API_TOKEN) } : {}),
-    ...(process.env.TURNSTILE_SECRET ? { TURNSTILE_SECRET: alchemy.secret(process.env.TURNSTILE_SECRET) } : {}),
-    TURNSTILE_SITEKEY: process.env.TURNSTILE_SITEKEY || "",
-    TEST_INBOX_URL: process.env.TEST_INBOX_URL || "",
-  },
-});
-
-console.log({ url: OPTKIT.url });
-
-await project.finalize();
+    return {
+      url: worker.url,
+      databaseId: db.databaseId,
+      campaignQueueId: campaignQueue.queueId,
+    };
+  }),
+);

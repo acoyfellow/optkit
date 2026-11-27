@@ -4,6 +4,6 @@
     "types": [],
     "lib": ["ESNext", "DOM", "DOM.Iterable"]
   },
-  "include": ["client/src"],
+  "include": ["client/src", "shared"],
   "exclude": ["node_modules", "public"]
 }
