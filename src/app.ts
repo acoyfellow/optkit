@@ -21,6 +21,8 @@ import {
   consumeApiKeyConfirmation,
   checkRateLimit,
   logEvent,
+  listEvents,
+  listInboxMessages,
   newId,
   nowIso,
   type CampaignRow,
@@ -68,12 +70,27 @@ function forbidden() {
   return new Response("Forbidden", { status: 403, headers: { "Content-Type": "text/plain" } });
 }
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...extraHeaders },
   });
 }
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
 
 async function sendTransactional(
   env: Env,
@@ -137,6 +154,7 @@ th,td{border-bottom:1px solid #eee;padding:6px 10px;text-align:left}
 .form{display:flex;max-width:26rem;border:2px solid #172019;margin-top:16px}
 .form input{flex:1;min-width:0;padding:10px 12px;border:0;font:inherit;outline:none}
 .form button{border:0;border-left:2px solid #172019;background:#172019;color:#f1efe7;padding:0 14px;cursor:pointer}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .note{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#17201988}
 footer{border-top:1px solid #eee;padding:14px 20px;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#17201966;display:flex;gap:16px}
 footer a{color:inherit}
@@ -168,7 +186,7 @@ if (form) {
 
 app.get("/", (c) => {
   const siteKey = c.env.TURNSTILE_SITEKEY || "";
-  const html = shell(c, "optkit", "Docs", `<h1>Small, reliable email for your list.</h1><p class="lede">Your list lives in D1. Campaigns go through queues. Every email carries a real one-click unsubscribe.</p><p class="lede">Pricing stance: bring your account, pay Cloudflare direct. No per-seat markup.</p><form id="optkit-form" class="form"><label class="sr-only" for="email">Email</label><input id="email" type="email" required placeholder="you@domain.com">${siteKey ? `<div class="cf-turnstile" data-sitekey="${siteKey}"></div>` : ""}<button type="submit">Subscribe</button></form><p id="optkit-msg" class="note"></p><p class="note">One email per post. Leave any time. <a href="/docs?page=tutorial">Read the tutorial</a></p>`);
+  const html = shell(c, "optkit", "Newsletter", `<h1>Small, reliable email for your list.</h1><p class="lede">Your list lives in D1. Campaigns go through queues. Every email carries a real one-click unsubscribe.</p><p class="lede">Pricing stance: bring your account, pay Cloudflare direct. No per-seat markup.</p><form id="optkit-form" class="form"><label class="sr-only" for="email">Email</label><input id="email" type="email" required placeholder="you@domain.com">${siteKey ? `<div class="cf-turnstile" data-sitekey="${siteKey}"></div>` : ""}<button type="submit">Subscribe</button></form><p id="optkit-msg" class="note"></p><p class="note">One email per post. Leave any time. <a href="/docs?page=tutorial">Read the tutorial</a></p>`);
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 });
 
@@ -229,8 +247,15 @@ app.get("/embed.js", (c) => {
     }).catch(function () { note.textContent = "Could not reach the server."; });
   });
 })();`;
-  return new Response(js, { headers: { "Content-Type": "application/javascript" } });
+  return new Response(js, {
+    headers: {
+      "Content-Type": "application/javascript",
+      "Access-Control-Allow-Origin": "*",
+    },
+  });
 });
+
+app.options("/api/subscribe", () => new Response(null, { status: 204, headers: CORS_HEADERS }));
 
 app.post("/api/subscribe", async (c) => {
   const ip = c.req.header("cf-connecting-ip") || "unknown";
@@ -242,23 +267,23 @@ app.post("/api/subscribe", async (c) => {
     turnstile?: string;
   } | null;
   const emailAddress = body?.email?.trim().toLowerCase() || "";
-  if (!EMAIL_RE.test(emailAddress)) return c.text("Invalid email", 400);
+  if (!EMAIL_RE.test(emailAddress)) return new Response("Invalid email", { status: 400, headers: CORS_HEADERS });
   const accountId = body?.account || ACCOUNT_ID;
   const listId = body?.list || LIST_ID;
   const allowed = await checkRateLimit(c.env.DB, `ip:${ip}`, 5, 60_000);
-  if (!allowed) return c.text("Too many requests", 429);
+  if (!allowed) return new Response("Too many requests", { status: 429, headers: CORS_HEADERS });
   const allowedEmail = await checkRateLimit(c.env.DB, `email:${accountId}:${emailAddress}`, 5, 60_000);
-  if (!allowedEmail) return c.text("Too many requests", 429);
+  if (!allowedEmail) return new Response("Too many requests", { status: 429, headers: CORS_HEADERS });
   const turnstileOk = await verifyTurnstile(c.env.TURNSTILE_SECRET, body?.turnstile ?? null);
-  if (!turnstileOk) return c.text("Verification failed", 403);
+  if (!turnstileOk) return new Response("Verification failed", { status: 403, headers: CORS_HEADERS });
   await ensureAccount(c.env.DB, accountId, accountId === ACCOUNT_ID ? "coey.dev" : accountId);
   await ensureList(c.env.DB, accountId, listId, listId === LIST_ID ? "coey.dev newsletter" : listId);
   const existing = await getSubscriber(c.env.DB, accountId, listId, emailAddress);
-  if (existing?.status === "confirmed") return c.text("Already subscribed", 409);
-  const { token } = await subscribe(c.env.DB, c.env.SIGNING_SECRET, accountId, listId, emailAddress, body?.source || "web");
+  if (existing?.status === "confirmed") return new Response("Already subscribed", { status: 409, headers: CORS_HEADERS });
+  const { id, token } = await subscribe(c.env.DB, c.env.SIGNING_SECRET, accountId, listId, emailAddress, body?.source || "web");
   const confirmUrl = `${base(c.req.raw)}/api/confirm?token=${token}`;
-  const unsubToken = existing ? await makeUnsubscribeToken(c.env.SIGNING_SECRET, existing.id) : "";
-  const unsubscribeUrl = unsubToken ? `${base(c.req.raw)}/api/unsubscribe?token=${unsubToken}` : `${base(c.req.raw)}/api/unsubscribe`;
+  const unsubToken = await makeUnsubscribeToken(c.env.SIGNING_SECRET, id);
+  const unsubscribeUrl = `${base(c.req.raw)}/api/unsubscribe?token=${unsubToken}`;
   await Effect.runPromise(
     Effect.tryPromise({
       try: () =>
@@ -272,8 +297,11 @@ app.post("/api/subscribe", async (c) => {
         ),
       catch: (error) => error as Error,
     }),
-  ).catch(() => undefined);
-  return json({ ok: true });
+  ).catch(async (error) => {
+    console.error("confirm email send failed", error);
+    await logEvent(c.env.DB, accountId, "email.send_failed", { kind: "confirm", error: String(error) }, id).catch(() => undefined);
+  });
+  return json({ ok: true }, 200, CORS_HEADERS);
 });
 
 app.get("/api/confirm", async (c) => {
@@ -286,11 +314,20 @@ app.get("/api/confirm", async (c) => {
     c.env,
     row.email,
     "Welcome to optkit",
-    `<p>Welcome. You are confirmed.</p><p>${unsubscribeUrl}</p>`,
+    `<p>Welcome. You are confirmed.</p><p><a href="${unsubscribeUrl}">Unsubscribe</a></p>`,
     `Welcome. You are confirmed. Unsubscribe: ${unsubscribeUrl}`,
     unsubscribeUrl,
-  ).catch(() => undefined);
-  return new Response("Subscription confirmed.", { headers: { "Content-Type": "text/plain" } });
+  ).catch(async (error) => {
+    console.error("welcome email send failed", error);
+    await logEvent(c.env.DB, row.account_id, "email.send_failed", { kind: "welcome", error: String(error) }, row.id).catch(() => undefined);
+  });
+  const html = shell(
+    c,
+    "Confirmed",
+    "Confirmed",
+    `<h1>Subscription confirmed.</h1><p class="lede">${escapeHtml(row.email)} is now confirmed.</p><p class="note"><a href="/">Back to optkit</a></p>`,
+  );
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 });
 
 app.post("/api/unsubscribe", async (c) => {
@@ -312,27 +349,73 @@ app.post("/api/unsubscribe", async (c) => {
 app.get("/api/unsubscribe", async (c) => {
   const token = c.req.query("token") || "";
   if (!token) {
-    return new Response("<p>Provide a token from an optkit email.</p>", { headers: { "Content-Type": "text/html" } });
+    const html = shell(c, "Unsubscribe", "Unsubscribe", `<h1>Unsubscribe</h1><p class="lede">Provide a token from an optkit email.</p>`);
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
   const body = await verifyToken(c.env.SIGNING_SECRET, token);
   if (!body?.startsWith("unsub:")) return c.text("Invalid token", 403);
-  const html = `<form method="post" action="/api/unsubscribe?token=${token}"><p>Unsubscribe from optkit?</p><button type="submit">Unsubscribe</button></form>`;
-  return new Response(html, { headers: { "Content-Type": "text/html" } });
+  const safeToken = escapeHtml(token);
+  const html = shell(
+    c,
+    "Unsubscribe",
+    "Unsubscribe",
+    `<h1>Leave this list?</h1><p class="lede">One click removes your address from future campaigns.</p><form method="post" action="/api/unsubscribe?token=${safeToken}" class="form"><button type="submit" style="border:0;width:100%;padding:10px 14px">Unsubscribe</button></form>`,
+  );
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 });
 
 app.get("/dashboard", async (c) => {
   if (!(await authed(c))) {
-    const html = `<!doctype html><html><head><title>Owner sign in — optkit</title><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-stone-50"><main class="mx-auto max-w-sm px-6 py-16"><h1 class="text-xl font-bold">Owner sign in</h1><form method="post" action="/dashboard/login" class="mt-4 flex flex-col gap-3"><label class="text-sm">Password<input type="password" name="password" required class="mt-1 w-full rounded border border-stone-300 px-3 py-2"></label><button class="rounded bg-stone-900 px-4 py-2 text-white">Sign in</button></form></main></body></html>`;
-    return new Response(html, { headers: { "Content-Type": "text/html" } });
+    const html = shell(
+      c,
+      "Sign in",
+      "Owner",
+      `<h1>Owner sign in</h1><p class="lede">Sign in to manage lists, campaigns, and API keys.</p><form method="post" action="/dashboard/login" class="form"><label class="sr-only" for="password">Password</label><input id="password" type="password" name="password" required placeholder="Owner password"><button type="submit">Sign in</button></form>`,
+    );
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
-  const { rows, total } = await listSubscribers(c.env.DB, ACCOUNT_ID, LIST_ID, "", "", 5, 0);
+  const { rows, total } = await listSubscribers(c.env.DB, ACCOUNT_ID, LIST_ID, "", "", 10, 0);
   const campaigns = await listCampaigns(c.env.DB, ACCOUNT_ID);
-  const rowsHtml = rows.map((row) => `<tr><td class="border p-2">${row.email}</td><td class="border p-2">${row.status}</td></tr>`).join("");
-  const campaignsHtml = campaigns
-    .map((row) => `<tr><td class="border p-2">${row.subject}</td><td class="border p-2">${row.status}</td><td class="border p-2">${row.sent}/${row.total}</td></tr>`)
+  const rowsHtml = rows
+    .map((row) => `<tr><td>${escapeHtml(row.email)}</td><td>${escapeHtml(row.status)}</td><td>${escapeHtml(row.created_at.slice(0, 10))}</td></tr>`)
     .join("");
-  const html = `<!doctype html><html><head><title>Dashboard — optkit</title><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-stone-50"><main class="mx-auto max-w-3xl px-6 py-10"><h1 class="text-2xl font-bold">optkit dashboard</h1><p class="mt-1 text-sm text-stone-600">Account ${ACCOUNT_ID} · list ${LIST_ID} · ${total} subscribers</p><section class="mt-6"><h2 class="font-semibold">Subscribers (first 5)</h2><table class="mt-2 w-full border-collapse text-sm"><thead><tr><th class="border p-2 text-left">Email</th><th class="border p-2 text-left">Status</th></tr></thead><tbody>${rowsHtml || "<tr><td class='border p-2' colspan='2'>None yet</td></tr>"}</tbody></table></section><section class="mt-6"><h2 class="font-semibold">Campaigns</h2><table class="mt-2 w-full border-collapse text-sm"><thead><tr><th class="border p-2 text-left">Subject</th><th class="border p-2 text-left">Status</th><th class="border p-2 text-left">Sent</th></tr></thead><tbody>${campaignsHtml || "<tr><td class='border p-2' colspan='3'>None yet</td></tr>"}</tbody></table></section><form method="post" action="/dashboard/logout" class="mt-8"><button class="rounded border px-3 py-1 text-sm">Sign out</button></form></main></body></html>`;
-  return new Response(html, { headers: { "Content-Type": "text/html" } });
+  const campaignsHtml = campaigns
+    .map((row) => `<tr><td>${escapeHtml(row.subject)}</td><td>${escapeHtml(row.status)}</td><td>${row.sent}/${row.total}</td></tr>`)
+    .join("");
+  const html = shell(
+    c,
+    "Dashboard",
+    "Owner",
+    `<h1>Dashboard</h1>
+<p class="lede">Account <code>${ACCOUNT_ID}</code> · list <code>${LIST_ID}</code> · ${total} subscribers · <a href="/api/admin/subscribers.csv">Export CSV</a></p>
+<h2>Subscribers</h2>
+<table><thead><tr><th>Email</th><th>Status</th><th>Added</th></tr></thead><tbody>${rowsHtml || "<tr><td colspan='3'>None yet</td></tr>"}</tbody></table>
+<h2>Campaigns</h2>
+<table><thead><tr><th>Subject</th><th>Status</th><th>Sent</th></tr></thead><tbody>${campaignsHtml || "<tr><td colspan='3'>None yet</td></tr>"}</tbody></table>
+<h2>Draft a campaign</h2>
+<form id="draft-form" style="display:flex;flex-direction:column;gap:8px;max-width:32rem">
+  <input id="camp-subject" placeholder="Subject" required style="padding:8px 10px;border:1px solid #ccc;font:inherit">
+  <textarea id="camp-html" rows="4" placeholder="<p>Hello {{email}}</p>" required style="padding:8px 10px;border:1px solid #ccc;font:inherit"></textarea>
+  <button type="submit" style="align-self:flex-start;background:#172019;color:#f1efe7;border:0;padding:8px 14px;cursor:pointer">Create draft</button>
+  <p id="draft-msg" class="note"></p>
+</form>
+<form method="post" action="/dashboard/logout" style="margin-top:28px"><button type="submit" style="background:transparent;border:1px solid #172019;padding:6px 12px;cursor:pointer">Sign out</button></form>
+<script>
+const df = document.getElementById("draft-form");
+if (df) {
+  df.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const subject = document.getElementById("camp-subject").value;
+    const html = document.getElementById("camp-html").value;
+    const res = await fetch("/api/admin/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subject, html, text: html.replace(/<[^>]+>/g, "") }) });
+    const msg = document.getElementById("draft-msg");
+    if (res.ok) { msg.textContent = "Draft created."; location.reload(); }
+    else { msg.textContent = await res.text(); }
+  });
+}
+</script>`,
+  );
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 });
 
 app.post("/dashboard/login", async (c) => {
@@ -471,6 +554,20 @@ app.post("/api/admin/api-keys", async (c) => {
   return json({ ok: true, id, key });
 });
 
+app.get("/api/admin/inbox", async (c) => {
+  if (!(await requireOwner(c))) return forbidden();
+  const limit = Math.min(Number(c.req.query("limit") || 20), 100);
+  const messages = await listInboxMessages(c.env.DB, limit);
+  return json({ ok: true, messages });
+});
+
+app.get("/api/admin/events", async (c) => {
+  if (!(await requireOwner(c))) return forbidden();
+  const limit = Math.min(Number(c.req.query("limit") || 30), 100);
+  const events = await listEvents(c.env.DB, ACCOUNT_ID, limit);
+  return json({ ok: true, events });
+});
+
 async function requireV1(c: { env: Env; req: { header: (name: string) => string | undefined | null } }) {
   const key = await apiKeyAuth(c);
   if (!key) return null;
@@ -487,9 +584,8 @@ app.post("/api/v1/subscribe", async (c) => {
   const listId = body?.list || LIST_ID;
   await ensureAccount(c.env.DB, key.accountId, key.accountId);
   await ensureList(c.env.DB, key.accountId, listId, listId);
-  const { token } = await subscribe(c.env.DB, c.env.SIGNING_SECRET, key.accountId, listId, emailAddress, "api");
-  const existing = await getSubscriber(c.env.DB, key.accountId, listId, emailAddress);
-  const unsubToken = existing ? await makeUnsubscribeToken(c.env.SIGNING_SECRET, existing.id) : "";
+  const { id, token } = await subscribe(c.env.DB, c.env.SIGNING_SECRET, key.accountId, listId, emailAddress, "api");
+  const unsubToken = await makeUnsubscribeToken(c.env.SIGNING_SECRET, id);
   await sendTransactional(
     c.env,
     emailAddress,
@@ -497,7 +593,10 @@ app.post("/api/v1/subscribe", async (c) => {
     `<p>Confirm: ${base(c.req.raw)}/api/confirm?token=${token}</p>`,
     `Confirm: ${base(c.req.raw)}/api/confirm?token=${token}`,
     `${base(c.req.raw)}/api/unsubscribe?token=${unsubToken}`,
-  ).catch(() => undefined);
+  ).catch(async (error) => {
+    console.error("v1 confirm email send failed", error);
+    await logEvent(c.env.DB, key.accountId, "email.send_failed", { kind: "v1-confirm", error: String(error) }, id).catch(() => undefined);
+  });
   return json({ ok: true });
 });
 

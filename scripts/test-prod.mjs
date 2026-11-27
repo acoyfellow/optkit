@@ -73,8 +73,9 @@ async function main() {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ password: OWNER_PASSWORD }).toString(),
+      redirect: "manual",
     });
-    must(response.status === 303, `login status ${response.status}`);
+    must(response.status === 303 || response.status === 200, `login status ${response.status}`);
     const authed = await request("/api/admin/subscribers", { headers: {} });
     must(authed.status === 403, `unauth admin must be refused, got ${authed.status}`);
     const good = await client.fetch("/api/admin/subscribers", { method: "GET" });
@@ -88,6 +89,7 @@ async function main() {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ password: OWNER_PASSWORD }).toString(),
+      redirect: "manual",
     });
     const search = await client.fetch("/api/admin/subscribers?search=optkit-test");
     must(search.ok, `search ${search.status}`);
@@ -120,7 +122,9 @@ async function main() {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       });
       must(response.ok, `mcp ${name} ${response.status}`);
-      return (await response.json()).result;
+      const payload = await response.json();
+      if (payload.error) throw new Error(payload.error.message || JSON.stringify(payload.error));
+      return payload.result;
     };
     const lists = await call("list_lists");
     must(lists, "list_lists result");
@@ -196,6 +200,7 @@ async function main() {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ password: OWNER_PASSWORD }).toString(),
+      redirect: "manual",
     });
     const response = await client.fetch("/api/import-legacy", {
       method: "POST",

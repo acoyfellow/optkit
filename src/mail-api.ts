@@ -5,11 +5,25 @@ export type EmailApiOptions = {
   token: string;
 };
 
+export function buildSendRawPayload(options: MailOptions): {
+  from: string;
+  recipients: string[];
+  mime_message: string;
+} {
+  return {
+    from: options.from,
+    recipients: [options.to],
+    mime_message: buildRawMessage(options),
+  };
+}
+
 export async function sendMailViaApi(
   api: EmailApiOptions,
   options: MailOptions,
 ): Promise<void> {
-  const raw = buildRawMessage(options);
+  if (!api.accountId || !api.token) {
+    throw new Error("email api is not configured");
+  }
   const response = await fetch(
     `https://api.cloudflare.com/client/v4/accounts/${api.accountId}/email/sending/send_raw`,
     {
@@ -18,11 +32,7 @@ export async function sendMailViaApi(
         authorization: `Bearer ${api.token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from: options.from,
-        to: options.to,
-        raw,
-      }),
+      body: JSON.stringify(buildSendRawPayload(options)),
     },
   );
   const body = (await response.json()) as { success?: boolean; errors?: Array<{ message?: string }> };

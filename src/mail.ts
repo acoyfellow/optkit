@@ -85,7 +85,7 @@ export async function sendMail(binding: SendEmail | undefined, options: MailOpti
     await binding.send(message);
     return;
   }
-  if (api) {
+  if (api?.accountId && api?.token) {
     const { sendMailViaApi } = await import("./mail-api");
     await sendMailViaApi(api, options);
     return;

@@ -8,6 +8,7 @@ export async function sha256Hex(input: string): Promise<string> {
 }
 
 export async function hmacHex(secret: string, input: string): Promise<string> {
+  if (!secret) throw new Error("signing secret is not configured");
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -44,6 +45,7 @@ export async function signToken(secret: string, body: string): Promise<string> {
 }
 
 export async function verifyToken(secret: string, token: string): Promise<string | null> {
+  if (!secret || !token) return null;
   const separator = token.lastIndexOf(".");
   if (separator <= 0) return null;
   const body = token.slice(0, separator);

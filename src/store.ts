@@ -52,7 +52,7 @@ export async function getSubscriber(
     .first()) as SubscriberRow | null;
 }
 
-export type SubscribeResult = { token: string; isNew: boolean };
+export type SubscribeResult = { id: string; token: string; isNew: boolean };
 
 export async function subscribe(
   db: D1Database,
@@ -67,7 +67,7 @@ export async function subscribe(
   const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const existing = await getSubscriber(db, accountId, listId, normalized);
   if (existing?.status === "confirmed") {
-    return { token: "", isNew: false };
+    return { id: existing.id, token: "", isNew: false };
   }
   const token = await makeConfirmToken(signingSecret);
   const tokenHash = await sha256Hex(token);
@@ -82,7 +82,7 @@ export async function subscribe(
       .prepare(`INSERT INTO consents (id, subscriber_id, action, source, created_at) VALUES (?, ?, ?, ?, ?)`)
       .bind(newId(), existing.id, "subscribe", source, now)
       .run();
-    return { token, isNew: false };
+    return { id: existing.id, token, isNew: false };
   }
   const id = newId();
   await db
@@ -95,7 +95,7 @@ export async function subscribe(
     .prepare(`INSERT INTO consents (id, subscriber_id, action, source, created_at) VALUES (?, ?, ?, ?, ?)`)
     .bind(newId(), id, "subscribe", source, now)
     .run();
-  return { token, isNew: true };
+  return { id, token, isNew: true };
 }
 
 export async function confirmSubscription(
@@ -408,4 +408,36 @@ export async function logEvent(
     .prepare(`INSERT INTO events (id, account_id, kind, subscriber_id, campaign_id, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .bind(newId(), accountId, kind, subscriberId ?? null, campaignId ?? null, JSON.stringify(data), nowIso())
     .run();
+}
+
+export type InboxMessageRow = {
+  id: string;
+  raw: string;
+  created_at: string;
+};
+
+export async function listInboxMessages(db: D1Database, limit = 20): Promise<InboxMessageRow[]> {
+  const result = (await db
+    .prepare(`SELECT id, raw, created_at FROM inbox_messages ORDER BY created_at DESC LIMIT ?`)
+    .bind(limit)
+    .all()) as unknown as { results: InboxMessageRow[] };
+  return result.results;
+}
+
+export type EventRow = {
+  id: string;
+  account_id: string;
+  kind: string;
+  subscriber_id: string | null;
+  campaign_id: string | null;
+  data: string;
+  created_at: string;
+};
+
+export async function listEvents(db: D1Database, accountId: string, limit = 30): Promise<EventRow[]> {
+  const result = (await db
+    .prepare(`SELECT * FROM events WHERE account_id = ? ORDER BY created_at DESC LIMIT ?`)
+    .bind(accountId, limit)
+    .all()) as unknown as { results: EventRow[] };
+  return result.results;
 }
