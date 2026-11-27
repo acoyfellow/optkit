@@ -138,13 +138,44 @@ const docsBody = (h: H, page: DocsPage) => {
         h,
         `<script src="https://optkit.com/embed.js"></script>\n<div data-optkit data-optkit-account="account-1" data-optkit-list="list-1"></div>`,
       ),
-      h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("Send on merge via GitHub Actions"),
-      h.p.class("text-[16px] text-ink/70 leading-relaxed").children(
-        "Mint a CI/CD key (read,write,ci:send) in the Dashboard and call POST /api/v1/publish with an externalId (like your post slug). optkit renders the default email template and guarantees the same externalId is never sent twice.",
+      h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("Publish from CI/CD (GitHub Actions)"),
+      h.p.class("text-[15px] text-ink/80 leading-relaxed").children(
+        "1. Open Dashboard → click Mint CI/CD publish key (scope: read,write,ci:send).",
+      ),
+      h.p.class("text-[15px] text-ink/80 leading-relaxed").children(
+        "2. Add it to your repo as GitHub Actions secret OPTKIT_CI_KEY.",
+      ),
+      h.p.class("text-[15px] text-ink/80 leading-relaxed").children(
+        "3. Call POST /api/v1/publish with an externalId (your post slug). optkit wraps your post in the default email template and refuses to send the same externalId twice.",
       ),
       codeBlock(
         h,
-        `curl -X POST https://optkit.com/api/v1/publish \\\n  -H "Authorization: Bearer $OPTKIT_CI_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"externalId":"coey.dev:layers","subject":"Layering model calls","kicker":"coey.dev · 053","lede":"Eight ways to stack fast and slow models.","ctaLabel":"Read the post","ctaUrl":"https://coey.dev/layers","mode":"send"}'`,
+        [
+          "name: Publish Newsletter",
+          "on:",
+          "  workflow_dispatch:",
+          "    inputs:",
+          "      mode: { type: choice, default: draft, options: [draft, test, send] }",
+          "      test_to: { type: string, required: false }",
+          "  push:",
+          "    branches: [main]",
+          '    paths: ["src/lib/articles.ts"]',
+          "",
+          "jobs:",
+          "  publish:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - uses: actions/checkout@v4",
+          "      - name: Publish to optkit",
+          "        env:",
+          "          OPTKIT_CI_KEY: ${{ secrets.OPTKIT_CI_KEY }}",
+          "          OPTKIT_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'draft' }}",
+          "        run: bun run scripts/publish-newsletter.mjs",
+        ].join("\n"),
+      ),
+      h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("Default email template"),
+      h.p.class("text-[15px] text-ink/80 leading-relaxed").children(
+        "Pass structured fields (kicker, title, lede, body markdown, ctaLabel, ctaUrl) or an HTML fragment. optkit renders a clean 560px email + plain-text copy with a signed Unsubscribe footer. Preview any draft in Dashboard → Preview before sending.",
       ),
     );
   }
@@ -163,7 +194,22 @@ GET  /api/confirm              confirm via signed link
 POST /api/unsubscribe          one-click unsubscribe
 GET  /api/v1/lists/:id         list subscribers (key)
 POST /api/v1/campaigns         draft (key)
-POST /api/v1/campaigns/:id/send send (owner confirm)\nPOST /api/v1/publish           idempotent CI/CD draft/test/send (ci:send)`,
+POST /api/v1/campaigns/:id/send send (owner confirm)\nPOST /api/v1/publish           idempotent CI/CD publish (draft|test|send)`,
+      ),
+      h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("POST /api/v1/publish fields"),
+      codeBlock(
+        h,
+        `externalId  required  unique slug (e.g. "coey.dev:layers") — never sent twice
+subject     required  email subject line
+mode        optional  "draft" (default) | "test" | "send" (requires ci:send scope)
+testTo      optional  recipient email when mode is "test"
+siteName    optional  header brand name (default: "optkit")
+kicker      optional  small orange monospace label above the title
+title       optional  email heading (defaults to subject)
+lede        optional  one-sentence subhead
+body        optional  plain text or lightweight markdown (paragraphs, lists, **bold**, \`code\`, links)
+ctaLabel    optional  button label (e.g. "Read the post")
+ctaUrl      optional  button URL`,
       ),
       h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("MCP"),
       h.table.class("w-full border-collapse text-[13px]").children(
