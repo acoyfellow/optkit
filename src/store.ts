@@ -26,6 +26,7 @@ export type CampaignRow = {
   readonly id: string;
   readonly account_id: string;
   readonly list_id: string;
+  readonly external_id?: string | null;
   readonly subject: string;
   readonly html: string;
   readonly text_body: string;
@@ -97,6 +98,18 @@ export interface OptkitStoreShape {
     textBody: string,
   ) => Effect.Effect<CampaignRow, DbError>;
   readonly getCampaign: (id: string) => Effect.Effect<CampaignRow | null, DbError>;
+  readonly getCampaignByExternalId: (
+    accountId: string,
+    externalId: string,
+  ) => Effect.Effect<CampaignRow | null, DbError>;
+  readonly upsertDraftByExternalId: (
+    accountId: string,
+    listId: string,
+    externalId: string,
+    subject: string,
+    html: string,
+    textBody: string,
+  ) => Effect.Effect<{ campaign: CampaignRow; alreadySent: boolean }, DbError>;
   readonly updateCampaign: (
     id: string,
     fields: Partial<Pick<CampaignRow, "status" | "total" | "sent" | "failed">>,
@@ -385,6 +398,68 @@ export const OptkitStoreLive = (db: D1Database) =>
       runDb("getCampaign", () =>
         db.prepare(`SELECT * FROM campaigns WHERE id = ?`).bind(id).first<CampaignRow>(),
       ),
+
+    getCampaignByExternalId: (accountId, externalId) =>
+      runDb("getCampaignByExternalId", () =>
+        db
+          .prepare(`SELECT * FROM campaigns WHERE account_id = ? AND external_id = ?`)
+          .bind(accountId, externalId)
+          .first<CampaignRow>(),
+      ),
+
+    upsertDraftByExternalId: (accountId, listId, externalId, subject, html, textBody) =>
+      Effect.gen(function* () {
+        const existing = yield* runDb("upsertDraftByExternalId.lookup", () =>
+          db
+            .prepare(`SELECT * FROM campaigns WHERE account_id = ? AND external_id = ?`)
+            .bind(accountId, externalId)
+            .first<CampaignRow>(),
+        );
+        if (existing) {
+          if (existing.status !== "draft") {
+            return { campaign: existing, alreadySent: true };
+          }
+          const now = nowIso();
+          yield* runDb("upsertDraftByExternalId.update", () =>
+            db
+              .prepare(`UPDATE campaigns SET subject = ?, html = ?, text_body = ?, list_id = ?, updated_at = ? WHERE id = ?`)
+              .bind(subject, html, textBody, listId, now, existing.id)
+              .run(),
+          );
+          return {
+            campaign: { ...existing, subject, html, text_body: textBody, list_id: listId, updated_at: now },
+            alreadySent: false,
+          };
+        }
+        const id = newId();
+        const now = nowIso();
+        yield* runDb("upsertDraftByExternalId.insert", () =>
+          db
+            .prepare(
+              `INSERT INTO campaigns (id, account_id, list_id, external_id, subject, html, text_body, status, total, sent, failed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', 0, 0, 0, ?, ?)`,
+            )
+            .bind(id, accountId, listId, externalId, subject, html, textBody, now, now)
+            .run(),
+        );
+        return {
+          campaign: {
+            id,
+            account_id: accountId,
+            list_id: listId,
+            external_id: externalId,
+            subject,
+            html,
+            text_body: textBody,
+            status: "draft",
+            total: 0,
+            sent: 0,
+            failed: 0,
+            created_at: now,
+            updated_at: now,
+          },
+          alreadySent: false,
+        };
+      }),
 
     updateCampaign: (id, fields) =>
       Effect.gen(function* () {

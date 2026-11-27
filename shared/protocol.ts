@@ -74,6 +74,27 @@ export const ApiKeyResponse = Schema.Struct({
 });
 export type ApiKeyResponse = typeof ApiKeyResponse.Type;
 
+export const PublishMode = Schema.Literals(["draft", "test", "send"]);
+export type PublishMode = typeof PublishMode.Type;
+
+export const PublishInput = Schema.Struct({
+  externalId: Schema.String,
+  subject: Schema.String,
+  kicker: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  lede: Schema.optional(Schema.String),
+  body: Schema.optional(Schema.String),
+  html: Schema.optional(Schema.String),
+  ctaLabel: Schema.optional(Schema.String),
+  ctaUrl: Schema.optional(Schema.String),
+  siteName: Schema.optional(Schema.String),
+  footerNote: Schema.optional(Schema.String),
+  list: Schema.optional(Schema.String),
+  mode: Schema.optional(PublishMode),
+  testTo: Schema.optional(Schema.String),
+});
+export type PublishInput = typeof PublishInput.Type;
+
 export const ImportLegacyInput = Schema.Struct({
   addresses: Schema.Array(Schema.String),
 });

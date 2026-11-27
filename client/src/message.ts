@@ -19,7 +19,7 @@ export const Message = UiSchema.TaggedEnum({
   EditedDraftHtml: { value: Schema.String },
   SubmittedDraft: {},
   ClickedSendCampaign: { id: Schema.String },
-  ClickedMintKey: {},
+  ClickedMintKey: { label: Schema.String, scopes: Schema.String },
   GotApiKey: { key: Schema.String },
   GotNotice: { text: Schema.String },
 });

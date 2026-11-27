@@ -3,6 +3,7 @@ import {
   CampaignDraftInput,
   CreateApiKeyInput,
   ImportLegacyInput,
+  PublishInput,
   SubscribeInput,
   TestSendInput,
 } from "../shared/protocol";
@@ -20,6 +21,7 @@ import {
 import { Mailer } from "./mail";
 import { fanOutCampaign } from "./queue";
 import { OptkitStore, type VerifiedApiKey } from "./store";
+import { escapeHtml, isFullHtmlDocument, renderEmailTemplate, wrapCampaignContent } from "./template";
 
 const ACCOUNT_ID = "account-1";
 const LIST_ID = "list-1";
@@ -65,15 +67,6 @@ function htmlResponse(body: string, status = 200): Response {
     status,
     headers: { "Content-Type": "text/html; charset=utf-8" },
   });
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 function minimalPage(title: string, kicker: string, body: string): string {
@@ -128,7 +121,7 @@ const requireOwner = (request: Request): Effect.Effect<void, ForbiddenError, Aut
 
 const requireApiKey = (
   request: Request,
-  requiredScope?: "read" | "write",
+  requiredScope?: "read" | "write" | "ci:send",
 ): Effect.Effect<VerifiedApiKey, AppError, OptkitStore> =>
   Effect.gen(function* () {
     const header = request.headers.get("authorization") ?? "";
@@ -226,12 +219,21 @@ const routeRequest = (
       const confirmUrl = `${origin}/api/confirm?token=${token}`;
       const unsubToken = yield* makeUnsubscribeToken(env.SIGNING_SECRET, id);
       const unsubscribeUrl = `${origin}/api/unsubscribe?token=${unsubToken}`;
+      const confirmMail = renderEmailTemplate({
+        siteName: accountId === ACCOUNT_ID ? "coey.dev" : "optkit",
+        kicker: "Confirm",
+        title: "Confirm your subscription",
+        lede: "One click puts you on the list. This link expires in 24 hours.",
+        ctaLabel: "Confirm subscription",
+        ctaUrl: confirmUrl,
+        unsubscribeUrl,
+      });
       yield* mailer
         .send({
           to: emailAddress,
           subject: "Confirm your subscription",
-          html: `<p>Confirm your subscription to optkit.</p><p><a href="${confirmUrl}">Confirm</a></p><p>Confirm link expires in 24 hours.</p>`,
-          text: `Confirm your subscription: ${confirmUrl}`,
+          html: confirmMail.html,
+          text: confirmMail.text,
           unsubscribeUrl,
         })
         .pipe(
@@ -250,12 +252,19 @@ const routeRequest = (
       if (!row) return yield* Effect.fail(new ForbiddenError({ message: "Invalid or expired token" }));
       const unsubToken = yield* makeUnsubscribeToken(env.SIGNING_SECRET, row.id);
       const unsubscribeUrl = `${baseUrl(request)}/api/unsubscribe?token=${unsubToken}`;
+      const welcomeMail = renderEmailTemplate({
+        siteName: row.account_id === ACCOUNT_ID ? "coey.dev" : "optkit",
+        kicker: "Welcome",
+        title: "You are on the list.",
+        lede: "Your address is confirmed. You will get one email when a new post ships.",
+        unsubscribeUrl,
+      });
       yield* mailer
         .send({
           to: row.email,
           subject: "Welcome to optkit",
-          html: `<p>Welcome. You are confirmed.</p><p><a href="${unsubscribeUrl}">Unsubscribe</a></p>`,
-          text: `Welcome. You are confirmed. Unsubscribe: ${unsubscribeUrl}`,
+          html: welcomeMail.html,
+          text: welcomeMail.text,
           unsubscribeUrl,
         })
         .pipe(
@@ -470,7 +479,13 @@ const routeRequest = (
       if (!body.subject.trim() || !body.html.trim()) {
         return yield* Effect.fail(new BadRequestError({ message: "Subject and HTML required" }));
       }
-      const campaign = yield* store.createCampaign(ACCOUNT_ID, LIST_ID, body.subject, body.html, body.text || "");
+      const rendered = wrapCampaignContent({
+        subject: body.subject,
+        html: body.html,
+        text: body.text,
+        siteName: "coey.dev",
+      });
+      const campaign = yield* store.createCampaign(ACCOUNT_ID, LIST_ID, body.subject, rendered.html, rendered.text);
       return jsonResponse({ ok: true, campaign });
     }
 
@@ -480,7 +495,7 @@ const routeRequest = (
       return jsonResponse({ ok: true, campaigns });
     }
 
-    const adminCamp = pathname.match(/^\/api\/admin\/campaigns\/([^/]+)(?:\/(preview|test-send|send))?$/);
+    const adminCamp = pathname.match(/^\/api\/admin\/campaigns\/([^/]+)(?:\/(preview|preview\.html|test-send|send))?$/);
     if (adminCamp) {
       yield* requireOwner(request);
       const id = adminCamp[1]!;
@@ -490,6 +505,12 @@ const routeRequest = (
 
       if (method === "GET" && !action) {
         return jsonResponse({ ok: true, campaign });
+      }
+      if (method === "GET" && action === "preview.html") {
+        const previewHtml = campaign.html
+          .replaceAll("{{email}}", "you@domain.com")
+          .replaceAll("{{unsubscribe_url}}", "/api/unsubscribe?token=preview");
+        return htmlResponse(previewHtml);
       }
       if (method === "POST" && action === "preview") {
         return jsonResponse({
@@ -623,14 +644,89 @@ const routeRequest = (
       if (!body.subject.trim() || !body.html.trim()) {
         return yield* Effect.fail(new BadRequestError({ message: "Subject and HTML required" }));
       }
+      const rendered = wrapCampaignContent({
+        subject: body.subject,
+        html: body.html,
+        text: body.text,
+        siteName: key.accountId === ACCOUNT_ID ? "coey.dev" : "optkit",
+      });
       const campaign = yield* store.createCampaign(
         key.accountId,
         body.list || LIST_ID,
         body.subject,
-        body.html,
-        body.text || "",
+        rendered.html,
+        rendered.text,
       );
       return jsonResponse({ ok: true, campaign });
+    }
+
+    if (method === "POST" && pathname === "/api/v1/publish") {
+      const body = yield* parseJsonBody(request, PublishInput);
+      const mode = body.mode ?? "draft";
+      const key = yield* requireApiKey(request, mode === "send" ? "ci:send" : "write");
+      const externalId = body.externalId.trim();
+      const subject = body.subject.trim();
+      if (!externalId || !subject) {
+        return yield* Effect.fail(new BadRequestError({ message: "externalId and subject required" }));
+      }
+      const listId = body.list || LIST_ID;
+      yield* store.ensureAccount(key.accountId, key.accountId === ACCOUNT_ID ? "coey.dev" : key.accountId);
+      yield* store.ensureList(key.accountId, listId, listId === LIST_ID ? "coey.dev newsletter" : listId);
+      const rendered =
+        body.html && isFullHtmlDocument(body.html)
+          ? wrapCampaignContent({ subject, html: body.html, text: body.body })
+          : renderEmailTemplate({
+              siteName: body.siteName || (key.accountId === ACCOUNT_ID ? "coey.dev" : "optkit"),
+              kicker: body.kicker || "New post",
+              title: body.title || subject,
+              lede: body.lede,
+              body: body.body,
+              bodyHtml: body.html,
+              ctaLabel: body.ctaLabel,
+              ctaUrl: body.ctaUrl,
+              footerNote: body.footerNote,
+              unsubscribeUrl: "{{unsubscribe_url}}",
+            });
+      const { campaign, alreadySent } = yield* store.upsertDraftByExternalId(
+        key.accountId,
+        listId,
+        externalId,
+        subject,
+        rendered.html,
+        rendered.text,
+      );
+      if (alreadySent) {
+        return jsonResponse({ ok: true, mode, alreadySent: true, campaign });
+      }
+      if (mode === "test") {
+        const to = body.testTo?.trim().toLowerCase() || "";
+        if (!EMAIL_RE.test(to)) {
+          return yield* Effect.fail(new BadRequestError({ message: "Valid testTo email required for test mode" }));
+        }
+        const unsubscribeUrl = `${baseUrl(request)}/api/unsubscribe`;
+        yield* mailer.send({
+          to,
+          subject: `[test] ${campaign.subject}`,
+          html: campaign.html.replaceAll("{{email}}", to).replaceAll("{{unsubscribe_url}}", unsubscribeUrl),
+          text: campaign.text_body.replaceAll("{{email}}", to).replaceAll("{{unsubscribe_url}}", unsubscribeUrl),
+          unsubscribeUrl,
+        });
+        yield* store.logEvent(key.accountId, "campaign.ci_test", { externalId, to }, undefined, campaign.id);
+        return jsonResponse({ ok: true, mode, alreadySent: false, testSentTo: to, campaign });
+      }
+      if (mode === "send") {
+        yield* store.updateCampaign(campaign.id, { status: "queued" });
+        const enqueued = yield* fanOutCampaign(env.CAMPAIGN_QUEUE, campaign.id);
+        yield* store.logEvent(key.accountId, "campaign.ci_send", { externalId, enqueued }, undefined, campaign.id);
+        return jsonResponse({
+          ok: true,
+          mode,
+          alreadySent: false,
+          campaign: { ...campaign, total: enqueued, status: "sending" },
+        });
+      }
+      yield* store.logEvent(key.accountId, "campaign.ci_draft", { externalId }, undefined, campaign.id);
+      return jsonResponse({ ok: true, mode, alreadySent: false, campaign });
     }
 
     const v1Camp = pathname.match(/^\/api\/v1\/campaigns\/([^/]+)(?:\/(preview|test-send|request-send|send))?$/);
@@ -782,12 +878,17 @@ const dispatchMcp = (
       }
       if (name === "draft_campaign") {
         if (!key.scopes.includes("write")) return { error: { code: -32001, message: "Forbidden" } };
+        const rendered = wrapCampaignContent({
+          subject: String(args.subject),
+          html: String(args.html),
+          siteName: key.accountId === ACCOUNT_ID ? "coey.dev" : "optkit",
+        });
         const campaign = yield* store.createCampaign(
           key.accountId,
           String(args.list || LIST_ID),
           String(args.subject),
-          String(args.html),
-          "",
+          rendered.html,
+          rendered.text,
         );
         return { result: text({ campaign }) };
       }

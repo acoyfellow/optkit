@@ -131,12 +131,20 @@ const docsBody = (h: H, page: DocsPage) => {
   if (page === "howto") {
     return h.article.children(
       h.p.class("font-mono text-[12px] text-kicker m-0").children("Do"),
-      h.h1.class("text-[40px] font-black tracking-[-0.03em] leading-[1.05] my-2.5").children("Embed the form on any page"),
+      h.h1.class("text-[40px] font-black tracking-[-0.03em] leading-[1.05] my-2.5").children("Embed and publish from CI/CD"),
+      h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("Embed the form"),
       h.p.class("text-[16px] text-ink/70 leading-relaxed").children("One script tag. The form posts to the public API."),
       codeBlock(
         h,
-        `<script src="https://optkit.com/embed.js"></script>
-<div data-optkit data-optkit-account="account-1" data-optkit-list="list-1"></div>`,
+        `<script src="https://optkit.com/embed.js"></script>\n<div data-optkit data-optkit-account="account-1" data-optkit-list="list-1"></div>`,
+      ),
+      h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("Send on merge via GitHub Actions"),
+      h.p.class("text-[16px] text-ink/70 leading-relaxed").children(
+        "Mint a CI/CD key (read,write,ci:send) in the Dashboard and call POST /api/v1/publish with an externalId (like your post slug). optkit renders the default email template and guarantees the same externalId is never sent twice.",
+      ),
+      codeBlock(
+        h,
+        `curl -X POST https://optkit.com/api/v1/publish \\\n  -H "Authorization: Bearer $OPTKIT_CI_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"externalId":"coey.dev:layers","subject":"Layering model calls","kicker":"coey.dev · 053","lede":"Eight ways to stack fast and slow models.","ctaLabel":"Read the post","ctaUrl":"https://coey.dev/layers","mode":"send"}'`,
       ),
     );
   }
@@ -155,7 +163,7 @@ GET  /api/confirm              confirm via signed link
 POST /api/unsubscribe          one-click unsubscribe
 GET  /api/v1/lists/:id         list subscribers (key)
 POST /api/v1/campaigns         draft (key)
-POST /api/v1/campaigns/:id/send send (owner confirm)`,
+POST /api/v1/campaigns/:id/send send (owner confirm)\nPOST /api/v1/publish           idempotent CI/CD draft/test/send (ci:send)`,
       ),
       h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("MCP"),
       h.table.class("w-full border-collapse text-[13px]").children(
@@ -345,14 +353,22 @@ const dashboardView = (h: H, model: Model) =>
                     h.td.class("border-b border-line py-1.5 pr-3 font-mono").children(camp.status),
                     h.td.class("border-b border-line py-1.5 pr-3 font-mono").children(`${camp.sent}/${camp.total}`),
                     h.td.class("border-b border-line py-1.5").children(
-                      camp.status === "draft"
-                        ? h.button
-                            .attr("type", "button")
-                            .disabled(model.busy)
-                            .class("bg-ink text-cream border-0 px-2.5 py-1 text-[12px] font-mono cursor-pointer")
-                            .on("click", Message.ClickedSendCampaign({ id: camp.id }))
-                            .children("Send")
-                        : h.span.class("font-mono text-[12px] text-ink/45").children("—"),
+                      h.div.class("flex items-center gap-2").children(
+                        h.a
+                          .attrs({ href: `/api/admin/campaigns/${camp.id}/preview.html`, target: "_blank", rel: "noreferrer" })
+                          .class("font-mono text-[12px] underline text-ink")
+                          .children("Preview"),
+                        ...(camp.status === "draft"
+                          ? [
+                              h.button
+                                .attr("type", "button")
+                                .disabled(model.busy)
+                                .class("bg-ink text-cream border-0 px-2.5 py-1 text-[12px] font-mono cursor-pointer")
+                                .on("click", Message.ClickedSendCampaign({ id: camp.id }))
+                                .children("Send"),
+                            ]
+                          : []),
+                      ),
                     ),
                   ),
                 )
@@ -382,14 +398,20 @@ const dashboardView = (h: H, model: Model) =>
               .class("self-start bg-ink text-cream border-0 px-3.5 py-2 text-[13px] cursor-pointer")
               .children("Create draft"),
           ),
-        h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("API key"),
-        h.div.class("flex items-center gap-3").children(
+        h.h2.class("text-[20px] font-bold tracking-[-0.02em] mt-7 mb-2").children("API keys"),
+        h.div.class("flex flex-wrap items-center gap-2.5").children(
           h.button
             .attr("type", "button")
             .disabled(model.busy)
             .class("bg-transparent border border-ink px-3 py-1.5 text-[13px] font-mono cursor-pointer")
-            .on("click", Message.ClickedMintKey())
-            .children("Mint API key"),
+            .on("click", Message.ClickedMintKey({ label: "agent", scopes: "read,write" }))
+            .children("Mint agent key"),
+          h.button
+            .attr("type", "button")
+            .disabled(model.busy)
+            .class("bg-ink text-cream border-0 px-3 py-1.5 text-[13px] font-mono cursor-pointer")
+            .on("click", Message.ClickedMintKey({ label: "ci-cd", scopes: "read,write,ci:send" }))
+            .children("Mint CI/CD publish key"),
         ),
         ...Option.match(model.mintedKey, {
           onNone: () => [],

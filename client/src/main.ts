@@ -123,7 +123,8 @@ export const OptkitApp = Html.component({
     },
     ClickedSendCampaign: ($, { id }) =>
       $.evolve({ busy: true, notice: Option.some("Enqueuing campaign…") }).run(SendCampaignCmd.make({ id })),
-    ClickedMintKey: ($) => $.evolve({ busy: true, notice: Option.none() }).run(MintApiKeyCmd.make({})),
+    ClickedMintKey: ($, { label, scopes }) =>
+      $.evolve({ busy: true, notice: Option.none() }).run(MintApiKeyCmd.make({ label, scopes })),
     GotApiKey: ($, { key }) => $.evolve({ busy: false, mintedKey: Option.some(key) }),
     GotNotice: ($, { text }) => $.evolve({ busy: false, notice: Option.some(text) }),
   },

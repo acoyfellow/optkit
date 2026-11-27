@@ -190,15 +190,15 @@ export class SendCampaignCmd extends Command.Service<SendCampaignCmd>()("optkit/
 }
 
 export class MintApiKeyCmd extends Command.Service<MintApiKeyCmd>()("optkit/MintApiKeyCmd", {
-  args: {},
+  args: { label: Schema.String, scopes: Schema.String },
   success: Message,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const client = yield* HttpClient.HttpClient;
-      return () =>
+      return ({ label, scopes }) =>
         HttpClientRequest.post("/api/admin/api-keys").pipe(
-          HttpClientRequest.bodyJsonUnsafe({ label: "dashboard", scopes: "read,write" }),
+          HttpClientRequest.bodyJsonUnsafe({ label, scopes }),
           client.execute,
           Effect.flatMap((response) => response.json),
           Effect.flatMap((json) => Schema.decodeUnknownEffect(ApiKeyResponse)(json)),
