@@ -16,6 +16,7 @@ npm run typecheck
 npm run lint
 npm test
 npm run build:client
+npm run set-password
 npm run deploy -- --stage production
 npm run test:prod
 ```

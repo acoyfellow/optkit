@@ -18,6 +18,7 @@
     "test": "vitest run",
     "deploy": "npm run build:client && alchemy deploy",
     "plan": "npm run build:client && alchemy plan",
+    "set-password": "node scripts/set-password.mjs",
     "test:prod": "node scripts/test-prod.mjs"
   },
   "dependencies": {

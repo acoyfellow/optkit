@@ -7,6 +7,34 @@ export function toHex(buffer: ArrayBuffer): string {
     .join("");
 }
 
+export const pbkdf2Hex = (
+  password: string,
+  saltHex: string,
+  iterations: number,
+): Effect.Effect<string, CryptoError> =>
+  Effect.tryPromise({
+    try: async () => {
+      const salt = new Uint8Array(saltHex.length / 2);
+      for (let index = 0; index < salt.length; index += 1) {
+        salt[index] = Number.parseInt(saltHex.slice(index * 2, index * 2 + 2), 16);
+      }
+      const key = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"],
+      );
+      const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+        key,
+        256,
+      );
+      return toHex(bits);
+    },
+    catch: (cause) => new CryptoError({ message: "pbkdf2 derive failed", cause }),
+  });
+
 export const sha256Hex = (input: string): Effect.Effect<string, CryptoError> =>
   Effect.tryPromise({
     try: async () => {

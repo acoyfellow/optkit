@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import { constantTimeEqual, hmacHex, sha256Hex } from "./crypto";
+import { constantTimeEqual, hmacHex, pbkdf2Hex, sha256Hex } from "./crypto";
 import type { CryptoError } from "./errors";
 import type { Env } from "./env";
 
@@ -63,9 +63,21 @@ export const AuthLive = (
       );
     },
     checkOwnerPassword: (candidate) => {
-      if (!env.OWNER_PASSWORD_HASH || !candidate) return Effect.succeed(false);
+      const stored = env.OWNER_PASSWORD_HASH;
+      if (!stored || !candidate) return Effect.succeed(false);
+      if (stored.startsWith("pbkdf2$")) {
+        const [, iterRaw, saltHex, expected] = stored.split("$");
+        const iterations = Number(iterRaw);
+        if (!saltHex || !expected || !Number.isFinite(iterations) || iterations < 10_000) {
+          return Effect.succeed(false);
+        }
+        return pbkdf2Hex(candidate, saltHex, iterations).pipe(
+          Effect.map((hash) => constantTimeEqual(hash, expected)),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+      }
       return sha256Hex(candidate).pipe(
-        Effect.map((hash) => constantTimeEqual(hash, env.OWNER_PASSWORD_HASH)),
+        Effect.map((hash) => constantTimeEqual(hash, stored)),
         Effect.catch(() => Effect.succeed(false)),
       );
     },
